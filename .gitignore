@@ -1,0 +1,14 @@
+# 本機機密與使用者執行期設定檔（嚴禁推送至公開 GitHub）
+secrets.py
+speedo_cfg.json
+.env
+.env.*
+*.key
+*.pem
+
+# Python / 系統暫存檔
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+Thumbs.db
