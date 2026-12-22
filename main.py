@@ -430,7 +430,7 @@ class ButtonWatcher:
         self.pin = pin
         self.long_ms = long_ms
         self.dbl_ms = dbl_ms
-        self.raw = pin.value()
+        self.raw = self._read_clean()
         self.stable = self.raw
         self.changed_at = time.ticks_ms()
         self.press_at = 0
@@ -438,9 +438,14 @@ class ButtonWatcher:
         self.click_count = 0
         self.last_release_at = 0
 
+    def _read_clean(self):
+        # 連讀 3 次取多數決，濾除 ESP32 開啟 Wi-Fi 時在 GPIO 36(VP) 產生的 80ns 毛刺 (Errata 3.11)
+        v = self.pin.value() + self.pin.value() + self.pin.value()
+        return 1 if v >= 2 else 0
+
     def poll(self):
         now = time.ticks_ms()
-        val = self.pin.value()
+        val = self._read_clean()
         if val != self.raw:
             self.raw = val
             self.changed_at = now
@@ -901,10 +906,11 @@ def main():
     global last_is_overspeed, status_hint, clear_since_ms, need_redraw
 
     load_config()
+    _ap, has_password = setup_wifi_ap()
+    # ESP32 啟動 Wi-Fi AP 後會動到 ADC/RTC_IO，需重新致能 GPIO 36(VP) 數位輸入
+    btn_b.init(Pin.IN)
     watcher_a = ButtonWatcher(btn_a)
     watcher_b = ButtonWatcher(btn_b)
-
-    _ap, has_password = setup_wifi_ap()
     srv, poller = start_http_server()
 
     show_wifi_splash(has_password)
@@ -915,6 +921,7 @@ def main():
 
     print("========================================")
     print("N 規模型雷射測速器 v1.1 (Wi-Fi 儀表板版) 就緒")
+    print("按鈕初始電位: A(5)={} | B(36)={} (正常未按為 1)".format(btn_a.value(), btn_b.value()))
     print("手機連 Wi-Fi: {}".format(WIFI_AP_SSID))
     print("瀏覽器開啟:   http://{}".format(WIFI_AP_IP))
     print("========================================")
