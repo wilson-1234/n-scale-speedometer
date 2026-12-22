@@ -394,7 +394,7 @@ def trigger_simulated_run():
 def main():
     global state, mode, scale_idx, use_mph
     global result_ready, last_transit_us, max_speed_kmh, run_count
-    global last_is_overspeed, status_hint, clear_since_ms, need_redraw
+    global last_is_overspeed, status_hint, clear_since_ms, need_redraw, direction_str
 
     watcher_a = ButtonWatcher(btn_a)
     watcher_b = ButtonWatcher(btn_b)
