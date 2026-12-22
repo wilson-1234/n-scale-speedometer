@@ -1,6 +1,6 @@
 """
 N 規模型火車雷射測速器 + Wi-Fi 手機即時網頁儀表板 (EZ Start Kit+ / ESP32 MicroPython)
-版本: v1.2 (公開 Repo 乾淨版 — 新增「在來線 / 新幹線」雙路線獨立速限與動態儀表刻度)
+版本: v1.3 (公開 Repo 乾淨版 — 10 秒冷卻倒數 + 手動立即重置待命 + 在來線/新幹線雙速限)
 
 硬體接線 (對照 ESP-WROOM-32 30-pin 與 EZ Start Kit+):
 - 外接感測器 A (起點光敏二極體模組 LM393 DO) -> GPIO 32
@@ -9,7 +9,7 @@ N 規模型火車雷射測速器 + Wi-Fi 手機即時網頁儀表板 (EZ Start K
 - 外接雷射頭 A、B 電源 -> VIN (5V) / GND (通電常亮)
 - 板載 OLED (SSD1306 128x64) -> SDA: GPIO 21, SCL: GPIO 22
 - 板載按鈕 A -> GPIO 5  (短按切比例 1:144/1:150/1:160；雙擊切路線 在來線/新幹線；長按切 km/h/mph)
-- 板載按鈕 B -> GPIO 36 (短按歸零；雙擊依當前路線模擬列車通過；長按進/出雷射對準校準)
+- 板載按鈕 B -> GPIO 36 (冷卻/計時中短按=立即重置回待命；待命中短按=歸零清除；雙擊模擬通過；長按校準)
 - 板載 LED -> 紅: GPIO 16, 黃: GPIO 12, 綠: GPIO 13
 - 板載蜂鳴器 -> GPIO 14
 
@@ -53,7 +53,7 @@ LINE_PRESETS = (
     ("SHIN", "新幹線", 300.0, 360.0, 180, 340),
 )
 
-CLEAR_HOLD_MS = 1200         # 測速完成後 A/B 須同時通光 1.2 秒才解鎖待命
+CLEAR_HOLD_MS = 10000        # 測速完成後 A/B 須同時通光 10 秒才自動解鎖（或手動立即重置）
 TIMING_TIMEOUT_MS = 8000     # 單邊觸發逾時 8 秒自動復位
 MIN_TRANSIT_US = 10000       # 最短合理通過時間 10ms (過濾雜訊)
 MAX_HISTORY = 25             # 保留最近 25 筆車次紀錄
@@ -336,6 +336,27 @@ def recalc_current_display():
         last_is_overspeed = False
 
 
+def force_ready():
+    """手動立即結束冷卻或計時並回到 READY 待命（保留歷史紀錄與最高速）。"""
+    global state, clear_since_ms, status_hint, need_redraw
+    state = STATE_READY
+    clear_since_ms = None
+    status_hint = "READY"
+    need_redraw = True
+
+
+def get_cooldown_rem_s():
+    """回傳冷卻剩餘秒數 (整數向上取整)。"""
+    if state != STATE_COOLDOWN:
+        return 0
+    if clear_since_ms is None:
+        return (CLEAR_HOLD_MS + 999) // 1000
+    rem_ms = CLEAR_HOLD_MS - time.ticks_diff(time.ticks_ms(), clear_since_ms)
+    if rem_ms <= 0:
+        return 0
+    return (rem_ms + 999) // 1000
+
+
 def reset_measurements():
     global state, last_transit_us, max_speed_kmh, direction_str
     global last_is_overspeed, status_hint, clear_since_ms, history, run_count, need_redraw
@@ -392,7 +413,7 @@ def show_wifi_splash(has_password=False):
     if oled is None:
         return
     oled.fill(0)
-    oled.text("N-SCALE v1.2", 12, 0)
+    oled.text("N-SCALE v1.3", 12, 0)
     oled.hline(0, 11, 128, 1)
     oled.text("WiFi AP Ready:", 0, 16)
     oled.text(WIFI_AP_SSID[:16], 0, 28)
@@ -512,7 +533,7 @@ HTML_DASHBOARD = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>N 規模型測速儀表板 v1.2</title>
+<title>N 規模型測速儀表板 v1.3</title>
 <style>
 :root{--bg:#0b1120;--card:#151f33;--bd:#24324d;--tx:#f1f5f9;--sub:#94a3b8;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--ac:#38bdf8;--sh:#a855f7}
 *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -548,6 +569,7 @@ button{flex:1;min-width:72px;padding:10px 8px;border:1px solid var(--bd);border-
 button:active{transform:scale(.97)}
 button.on{background:#0284c7;border-color:#38bdf8;color:#fff}
 button.on-shin{background:#7e22ce;border-color:#c084fc;color:#fff}
+button.on-ok{background:#15803d;border-color:#4ade80;color:#fff}
 button.act{background:#1d4ed8;border-color:#60a5fa}
 button.red{background:#7f1d1d;border-color:#ef4444}
 .cfg{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}
@@ -562,7 +584,7 @@ tr.over td{color:#fca5a5}
 </head>
 <body>
 <div class="top">
-  <div class="title">N 規模型雷射測速器 v1.2</div>
+  <div class="title">N 規模型雷射測速器 v1.3</div>
   <div id="stBadge" class="badge">連線中...</div>
 </div>
 
@@ -605,7 +627,8 @@ tr.over td{color:#fca5a5}
     <button id="calBtn" onclick="cmd('cal=toggle')">雷射校準</button>
   </div>
   <div class="row">
-    <button class="act" onclick="cmd('sim=1')">模擬列車通過</button>
+    <button id="readyBtn" onclick="cmd('ready=1')">立即待命</button>
+    <button class="act" onclick="cmd('sim=1')">模擬列車</button>
     <button class="red" onclick="cmd('reset=1')">歸零清除</button>
   </div>
 </div>
@@ -692,10 +715,11 @@ async function poll(){
     document.getElementById('cntScale').textContent = s.cnt + ' / ' + s.scale_lbl.split(' ')[0];
 
     const b = document.getElementById('stBadge');
-    if(s.mode === 1){ b.textContent='雷射校準中'; b.className='badge cal'; }
-    else if(s.st === 0){ b.textContent='READY 待命'; b.className='badge'; }
-    else if(s.st === 1 || s.st === 2){ b.textContent='測速計時中'; b.className='badge timing'; }
-    else{ b.textContent='等待車尾離開'; b.className='badge wait'; }
+    const rb = document.getElementById('readyBtn');
+    if(s.mode === 1){ b.textContent='雷射校準中'; b.className='badge cal'; rb.className=''; }
+    else if(s.st === 0){ b.textContent='READY 待命'; b.className='badge'; rb.className=''; }
+    else if(s.st === 1 || s.st === 2){ b.textContent='測速計時中'; b.className='badge timing'; rb.className='on-ok'; }
+    else{ b.textContent=`冷卻中 (${s.cd_s}s)`; b.className='badge wait'; rb.className='on-ok'; }
 
     const sa = document.getElementById('saPill'), sb = document.getElementById('sbPill');
     sa.textContent = '光閘 A(32): ' + (s.sa ? '遮斷' : '通光 OK');
@@ -821,6 +845,7 @@ def build_state_json():
         "max_kmh": round(max_speed_kmh, 1),
         "dir": direction_str,
         "st": state,
+        "cd_s": get_cooldown_rem_s(),
         "mode": mode,
         "scale_idx": scale_idx,
         "scale_lbl": scale_lbl,
@@ -909,6 +934,10 @@ def apply_web_command(params):
             status_hint = "READY"
             beep(1400, 60)
         need_redraw = True
+
+    if "ready" in params:
+        force_ready()
+        beep(1900, 35)
 
     if "sim" in params:
         trigger_simulated_run()
@@ -999,7 +1028,7 @@ def main():
     time.sleep_ms(2200)
 
     print("========================================")
-    print("N 規模型雷射測速器 v1.2 (在來線/新幹線雙速限版) 就緒")
+    print("N 規模型雷射測速器 v1.3 (10秒冷卻+立即重置+雙速限版) 就緒")
     print("目前路線: {} (速限 {} km/h)".format(LINE_PRESETS[line_idx][1], get_current_limit()))
     print("按鈕初始電位: A(5)={} | B(36)={} (正常未按為 1)".format(btn_a.value(), btn_b.value()))
     print("手機連 Wi-Fi: {} | 網址: http://{}".format(WIFI_AP_SSID, WIFI_AP_IP))
@@ -1029,8 +1058,8 @@ def main():
                     max_speed_kmh = kmh
 
                 last_is_overspeed = kmh >= cur_lim
-                status_hint = "WAIT..."
                 clear_since_ms = None
+                status_hint = "CD {}s".format((CLEAR_HOLD_MS + 999) // 1000)
                 need_redraw = True
 
                 history.insert(0, {
@@ -1082,8 +1111,16 @@ def main():
                             clear_since_ms = None
                             status_hint = "READY"
                             need_redraw = True
+                        else:
+                            cd_hint = "CD {}s".format(get_cooldown_rem_s())
+                            if status_hint != cd_hint:
+                                status_hint = cd_hint
+                                need_redraw = True
                     else:
                         clear_since_ms = None
+                        if status_hint != "TRAIN!":
+                            status_hint = "TRAIN!"
+                            need_redraw = True
 
             # 按鈕 A：短按切比例、雙擊切路線(在來線/新幹線)、長按切單位
             ev_a = watcher_a.poll()
@@ -1109,12 +1146,17 @@ def main():
                 print("[CFG] 顯示單位切換為:", "mph" if use_mph else "km/h")
                 need_redraw = True
 
-            # 按鈕 B：短按歸零、雙擊模擬通過、長按校準模式
+            # 按鈕 B：冷卻/計時中短按=立即重置待命；待命中短按=歸零清除；雙擊模擬通過；長按校準模式
             ev_b = watcher_b.poll()
             if ev_b == "short" and mode == MODE_MEASURE:
-                reset_measurements()
-                beep(1200, 40)
-                print("[INFO] 已歸零並清除紀錄。")
+                if state != STATE_READY:
+                    force_ready()
+                    beep(1900, 35)
+                    print("[INFO] 已手動立即解除冷卻，回到 READY 待命。")
+                else:
+                    reset_measurements()
+                    beep(1200, 40)
+                    print("[INFO] 已歸零並清除紀錄。")
             elif ev_b == "double" and mode == MODE_MEASURE:
                 trigger_simulated_run()
             elif ev_b == "long":
